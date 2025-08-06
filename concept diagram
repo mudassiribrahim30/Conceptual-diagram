@@ -1,0 +1,256 @@
+library(shiny)
+library(DiagrammeR)
+library(dplyr)
+library(RColorBrewer)
+library(shinyWidgets)
+library(colourpicker)
+ui <- fluidPage(
+  titlePanel("Advanced Stratified Sampling Flow Diagram"),
+  sidebarLayout(
+    sidebarPanel(
+      width = 4,
+      h4("Stratum Parameters"),
+      numericInput("n_strata", "Number of Strata", value = 3, min = 1, max = 20),
+      uiOutput("strata_inputs"),
+      
+      hr(),
+      h4("Sampling Parameters"),
+      radioButtons("sampling_type", "Sampling Type",
+                   choices = c("Fixed Sample Size per Stratum" = "fixed",
+                               "Proportional Sampling (percentage)" = "proportional",
+                               "Optimal Allocation" = "optimal")),
+      conditionalPanel(
+        condition = "input.sampling_type == 'fixed'",
+        uiOutput("sample_size_inputs")
+      ),
+      conditionalPanel(
+        condition = "input.sampling_type == 'proportional'",
+        numericInput("sampling_fraction", "Sampling Percentage (%)", value = 10, min = 1, max = 100)
+      ),
+      conditionalPanel(
+        condition = "input.sampling_type == 'optimal'",
+        numericInput("total_sample_size", "Total Sample Size", value = 100, min = 1),
+        uiOutput("sd_inputs")
+      ),
+      
+      hr(),
+      h4("Diagram Customization"),
+      selectInput("layout_type", "Layout Type", 
+                  choices = c("dot", "neato", "twopi", "circo", "fdp"), selected = "dot"),
+      selectInput("node_shape", "Node Shape", 
+                  choices = c("rectangle", "circle", "ellipse", "diamond", "triangle", 
+                              "pentagon", "hexagon", "octagon", "box", "oval", "egg", 
+                              "trapezium", "parallelogram", "house", "invhouse", "folder", 
+                              "component", "cylinder", "note", "tab", "box3d", "polygon"),
+                  selected = "box"),
+      colourInput("node_color", "Node Color", value = "lightblue"),
+      colourInput("root_color", "Root Node Color", value = "#1f77b4"),
+      colourInput("edge_color", "Edge Color", value = "gray50"),
+      sliderInput("node_width", "Node Width", min = 0.5, max = 3, value = 1, step = 0.1),
+      sliderInput("node_height", "Node Height", min = 0.5, max = 3, value = 1, step = 0.1),
+      sliderInput("font_size", "Font Size", min = 8, max = 24, value = 12),
+      sliderInput("arrow_size", "Arrow Size", min = 0.5, max = 2, value = 1, step = 0.1),
+      checkboxInput("show_values", "Show Population/Sample Values", value = TRUE),
+      
+      hr(),
+      actionBttn("generate", "Generate Diagram", 
+                 style = "gradient", color = "primary", size = "md"),
+      br(),
+      br(),
+      div(style = "font-size: 12px; color: #666;", 
+          "For suggestions or problems, contact: mudassiribrahim30@gmail.com",
+          br(), "Developer: Mudasir Mohammed Ibrahim")
+    ),
+    mainPanel(
+      width = 8,
+      tabsetPanel(
+        tabPanel("Flow Diagram",
+                 br(),
+                 grVizOutput("flow_diagram", height = "600px")),
+        tabPanel("Data Summary",
+                 br(),
+                 tableOutput("summary_table")),
+        tabPanel("Instructions",
+                 br(),
+                 includeMarkdown("instructions.md"))
+      )
+    )
+  )
+)
+
+server <- function(input, output, session) {
+  
+  # Dynamic UI for strata inputs
+  output$strata_inputs <- renderUI({
+    lapply(1:input$n_strata, function(i) {
+      fluidRow(
+        column(6, textInput(paste0("label_", i), paste("Stratum", i, "Label:"), 
+                            value = paste("Stratum", LETTERS[i]))),
+        column(6, numericInput(paste0("size_", i), paste("Size:"), value = 100 * i, min = 1))
+      )
+    })
+  })
+  
+  # Dynamic UI for fixed sample sizes
+  output$sample_size_inputs <- renderUI({
+    lapply(1:input$n_strata, function(i) {
+      numericInput(paste0("sample_", i), paste("Sample Size for Stratum", LETTERS[i], ":"), 
+                   value = 10, min = 1)
+    })
+  })
+  
+  # Dynamic UI for standard deviations (optimal allocation)
+  output$sd_inputs <- renderUI({
+    lapply(1:input$n_strata, function(i) {
+      numericInput(paste0("sd_", i), paste("SD for Stratum", LETTERS[i], ":"), 
+                   value = 10, min = 0.1, step = 0.1)
+    })
+  })
+  
+  # Reactive function to calculate sample sizes
+  sample_sizes <- reactive({
+    req(input$n_strata)
+    
+    sizes <- sapply(1:input$n_strata, function(i) input[[paste0("size_", i)]])
+    
+    if (input$sampling_type == "fixed") {
+      sapply(1:input$n_strata, function(i) input[[paste0("sample_", i)]])
+      
+    } else if (input$sampling_type == "proportional") {
+      round(sizes * input$sampling_fraction / 100)
+      
+    } else if (input$sampling_type == "optimal") {
+      sds <- sapply(1:input$n_strata, function(i) input[[paste0("sd_", i)]])
+      
+      if (any(is.na(sds))) {
+        return(rep(0, input$n_strata))
+      }
+      
+      total_size <- input$total_sample_size
+      optimal_allocation <- round(total_size * (sizes * sds) / sum(sizes * sds))
+      pmax(optimal_allocation, 1)  # Ensure at least 1 sample per stratum
+    }
+  })
+  
+      
+      # Generate summary table
+      output$summary_table <- renderTable({
+        req(input$n_strata)
+        
+        data.frame(
+          Stratum = sapply(1:input$n_strata, function(i) input[[paste0("label_", i)]]),
+          Population = sapply(1:input$n_strata, function(i) input[[paste0("size_", i)]]),
+          Sample = sample_sizes(),
+          "Sampling Fraction (%)" = round(sample_sizes() / 
+                                            sapply(1:input$n_strata, function(i) input[[paste0("size_", i)]]) * 100, 1)
+        )
+      }, striped = TRUE, bordered = TRUE, align = 'c')
+      
+      # Generate flow diagram
+      output$flow_diagram <- renderGrViz({
+        input$generate  # Trigger on button click
+        
+        isolate({
+          req(input$n_strata)
+          
+          # Calculate total population and sample
+          total_population <- sum(sapply(1:input$n_strata, function(i) input[[paste0("size_", i)]]))
+          total_sample <- sum(sample_sizes())
+          
+          # Create nodes data
+          nodes <- data.frame(
+            id = 0:input$n_strata,
+            label = c(
+              paste("Total Population", 
+                    if(input$show_values) paste0("\n(N = ", total_population, ", Sample = ", total_sample, ")") else ""),
+              sapply(1:input$n_strata, function(i) {
+                paste0(input[[paste0("label_", i)]], 
+                       if(input$show_values) paste0("\n(N = ", input[[paste0("size_", i)]], 
+                                                    ", n = ", sample_sizes()[i], ")") else "")
+              })
+            ),
+            color = c(input$root_color, rep(input$node_color, input$n_strata)),
+            shape = input$node_shape,
+            width = input$node_width,
+            height = input$node_height,
+            fontsize = input$font_size,
+            stringsAsFactors = FALSE
+          )
+          
+          # Create edges data
+          edges <- data.frame(
+            from = rep(0, input$n_strata),
+            to = 1:input$n_strata
+          )
+          
+          # Generate GraphViz code
+          grViz({
+            paste0("
+          digraph flowchart {
+            graph [layout = ", input$layout_type, "]
+            node [fontname = Helvetica, fontsize = ", input$font_size, "]
+            edge [color = '", input$edge_color, "', arrowsize = ", input$arrow_size, "]
+            
+            // Root node
+            0 [label = '", nodes$label[1], "', 
+                shape = ", nodes$shape[1], ", 
+                width = ", nodes$width[1], ", 
+                height = ", nodes$height[1], ", 
+                fillcolor = '", nodes$color[1], "']
+            
+            // Stratum nodes
+            ", paste(
+              sapply(2:nrow(nodes), function(i) {
+                paste0(nodes$id[i], " [label = '", nodes$label[i], "', 
+                       shape = ", nodes$shape[i], ", 
+                       width = ", nodes$width[i], ", 
+                       height = ", nodes$height[i], ", 
+                       fillcolor = '", nodes$color[i], "']")
+              }), 
+              collapse = "\n"
+            ), "
+            
+            // Edges
+            ", paste(
+              sapply(1:nrow(edges), function(i) {
+                paste0(edges$from[i], " -> ", edges$to[i])
+              }), 
+              collapse = "\n"
+            ), "
+          }
+        ")
+          })
+        })
+      })
+      
+      # Create instructions markdown if file doesn't exist
+      if (!file.exists("instructions.md")) {
+        writeLines(
+          c("## Application Instructions",
+            "### How to Use This App",
+            "1. **Specify Number of Strata**: Enter the number of strata in your design",
+            "2. **Enter Stratum Details**: For each stratum, provide:",
+            "   - A descriptive label",
+            "   - The population size",
+            "3. **Select Sampling Method**:",
+            "   - *Fixed Sample Size*: Specify exact sample size for each stratum",
+            "   - *Proportional*: Set a sampling percentage applied to each stratum",
+            "   - *Optimal Allocation*: Provide standard deviations for optimal allocation",
+            "4. **Customize Diagram**: Adjust visual appearance using the customization options",
+            "5. **Generate Diagram**: Click the button to create your visualization",
+            "",
+            "### Tips",
+            "- Use meaningful stratum labels for better interpretation",
+            "- Try different layout types to find the most readable arrangement",
+            "- Optimal allocation requires stratum standard deviations - estimate these from pilot data",
+            "- Hover over nodes in the diagram to see detailed information",
+            "",
+            "### Contact",
+            "For support or suggestions, contact: mudassiribrahim30@gmail.com",
+            "Developer: Mudasir Mohammed Ibrahim"),
+          "instructions.md"
+        )
+      }
+}
+
+shinyApp(ui = ui, server = server)
